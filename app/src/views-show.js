@@ -4,9 +4,9 @@ import * as db from './db.js';
 import { S, openShow, rebuild, ev, undoLast, prefs, hideRev, scanBoxHtml, bindScan, setShowId, noTray } from './ctx.js';
 import {
   counts, pct, pctFloor, resolve, trayForLabel, twins, FLAGGED, STATUS_LABEL, people, methods, timeline, problemSummary,
-  PROBLEM_RESULTS, TYPE_LABEL, RESULT_LABEL, METHOD_LABEL, busyMs, perHour,
+  PROBLEM_RESULTS, TYPE_LABEL, RESULT_LABEL, METHOD_LABEL, busyMs, perHour, personKey,
 } from './state.js';
-import { T, $, $$, esc, view, at, toast, fmtTime, fmtDay, fmtDateStr, fmtWhen, fmtDeadline, dueIn, itemName, ago, dur, money, nf, modal, confirmTap, saveFile, printPdf, readFile } from './ui.js';
+import { T, lang, isPhone, $, $$, esc, view, at, toast, fmtTime, fmtDay, fmtDateStr, fmtWhen, fmtDeadline, dueIn, itemName, ago, dur, money, nf, modal, confirmTap, saveFile, printPdf, readFile } from './ui.js';
 import { feedback } from './feedback.js';
 import { trayOrderPdf, trayLabelsPdf } from './labels.js';
 import { parseLabelsOnly } from './importer.js';
@@ -135,13 +135,43 @@ export async function viewDash() {
         <div class="stack-bar">${segs.map(([k, n, col]) => (n ? `<i class="${col}" style="flex:${n}"></i>` : '')).join('')}</div>
         <div class="status-grid">${segs.map(([k, n, col]) => `<span><i class="dot ${col}"></i>${STATUS_LABEL[k]}</span><b>${n}</b>`).join('')}${c.cancelled ? `<span><i class="dot"></i>Cancelled</span><b>${c.cancelled}</b>` : ''}</div>
       </div>
+      ${(() => {
+        const evs = st.events.filter(e => !st.undone.has(e.i) && e.ty !== 'undo');
+        const ppl = people(evs); const d = db.thisDevice(); const me = ppl.find(p => p.key === (d.whoKind || 'owner') + ':' + (d.who || d.id));
+        const recent = evs.filter(e => ['tray', 'box', 'label', 'finish'].includes(e.ty)).slice(-8).reverse();
+        const line = e => { const ok = e.r === 'ok' || e.r === 'verified'; const what = e.ty === 'tray' ? T('Scan to Tray') : T('Scan to Box');
+          return `<li class="${ok ? 'ok' : 'bad'}"><i class="dot ${ok ? 'green' : 'red'}"></i><div class="grow"><b>${what}</b><div class="small ${ok ? 'green' : 'red'}">${ok ? T('Success') : esc(T(RESULT_LABEL[e.r] || e.r))}${e.tr != null ? ' · ' + T('Tray {0}', e.tr) : ''}</div></div><span class="muted small">${ago(e.t)}</span></li>`; };
+        return `<div class="card"><h3>${T('Recent scans')}</h3>${recent.length ? `<ul class="feed">${recent.map(line).join('')}</ul>` : `<p class="muted small">${T('No scans yet on this show.')}</p>`}</div>
+        <div class="card"><h3>${T('Your packing speed')}</h3>${me && me.tray + me.box >= 30 ? `<div class="speed"><b>${nf(me.trayRate || me.boxRate)}</b><span>${T('items an hour')}</span><span class="muted small">${nf(me.tray + me.box)} ${T('items scanned on this show')}</span></div>` : `<p class="muted small">${T('Your speed appears after 30 scans')}</p>`}</div>
+        <details class="card team-card"><summary><b>${T('Packing team')}</b> <span class="muted small">${ppl.length} · ${T('this show')}</span></summary>
+          <ul class="feed">${ppl.map(p => `<li><div class="grow"><b>${esc(p.name)}</b><div class="small muted">${nf(p.tray)} ${T('into trays')}${p.box ? ' · ' + nf(p.box) + ' ' + T('into boxes') : ''}</div></div><span class="small">${p.trayRate ? nf(p.trayRate) + '/hr' : '—'}</span></li>`).join('') || `<li class="muted small">${T('No scans yet on this show.')}</li>`}</ul></details>
+        <a class="card handover-card" href="#show/${esc(s.id)}/scans"><span class="ico">📊</span><div><b>${T('Show analytics')}</b><div class="muted small">${T('Scan speed and who did what')}</div></div><span>›</span></a>`; })()}
       ${S.owner ? `<div class="quick-links"><a href="#shows">All shows</a><a href="#import">Import a show</a><a href="#labels">Pre-show labels</a><a href="#analytics">Analytics</a><a href="#team">Team</a></div>` : ''}
     </div>`;
-    $('#switch').onclick = () => showPicker();
+    $('#switch').onclick = () => (isPhone() ? (location.hash = '#select') : showPicker());
     const inv = $('#invite'); if (inv) inv.onclick = () => phoneModal();
   };
   draw();
   S.refresh = () => { rebuild(); draw(); };
+}
+
+// ---------- Select a Show (the phone's start screen, same as Scan2Tray Mobile) ----------
+export function selectStatus(s) {
+  const m = s.sum, items = (m && m.items) || s.itemCount || 0;
+  if (!m || !m.inTray) return ['Ready to sort', 'amber'];
+  if (m.inTray >= items && items) return ['Completed', 'green'];
+  return ['Sorting', 'amber'];
+}
+export function viewSelect() {
+  const list = db.shows().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 40);
+  const day = d => { if (!d) return ''; const [y, mo, dd] = d.split('-').map(Number); return new Date(y, mo - 1, dd).toLocaleDateString(lang() === 'es' ? 'es' : undefined, { weekday: 'short', day: 'numeric', month: 'short' }); };
+  view().innerHTML = `<div class="select-show"><h1>${T('Select a Show')}</h1><p class="muted">${T('Pick a show to scan into')}</p>
+    ${list.map(s => { const m = s.sum || {}; const items = m.items ?? s.itemCount ?? 0, trays = m.trays ?? s.trayCount ?? 0, inTray = m.inTray || 0; const [st, col] = selectStatus(s);
+      return `<button class="card sel-card ${S.showId === s.id ? 'cur' : ''}" data-sel="${esc(s.id)}"><div class="row between"><b class="sel-name">${esc(s.name)}</b><span class="sel-status ${col}">${T(st)}</span></div>
+        <span class="muted small">${esc(day(s.date))}</span>
+        <div class="sel-nums"><span><b>${nf(trays)}</b><i>${T('Trays')}</i></span><span><b>${nf(items)}</b><i>${T('Items')}</i></span></div>
+        <div class="bar"><i class="${col}" style="width:${pct(inTray, items)}%"></i></div><span class="muted small">${T('{0} of {1} scanned', nf(inTray), nf(items))} · ${pctFloor(inTray, items)}%</span></button>`; }).join('') || `<p class="muted">${S.owner ? 'No shows yet. Import one from a computer.' : T('No shows yet.')}</p>`}</div>`;
+  $$('[data-sel]').forEach(b => { b.onclick = () => { setShowId(b.dataset.sel); location.hash = '#dash'; }; });
 }
 
 // ---------- Show page (desktop) ----------
@@ -150,9 +180,9 @@ function stepsInner(s, tab) {
   const sortPct = pctFloor(c.inTray, c.items);
   const packLabel = c.boxesDone >= c.trays && c.trays ? 'Done' : c.boxesDone || c.packed ? `${c.boxesDone}/${c.trays} boxes` : 'Not started';
   const steps = [
-    ['overview', '▦', 'Overview', 'Summary'],
-    ['sort', '1', 'Sort into trays', `${sortPct}%${c.items - c.inTray > 0 && c.inTray ? ' · ' + (c.items - c.inTray) + ' to go' : ''}`],
-    ['pack', '2', 'Pack & ship', packLabel],
+    ['overview', '▦', T('Overview'), T('Summary')],
+    ['sort', '1', T('Sort into trays'), `${sortPct}%${c.items - c.inTray > 0 && c.inTray ? ' · ' + (c.items - c.inTray) + ' to go' : ''}`],
+    ['pack', '2', T('Pack & ship'), packLabel],
   ];
   const on = tab === 'labels' || tab === 'handover' ? 'pack' : tab === 'trays' ? 'sort' : tab;
   return steps.map(([k, n, l, sub]) => `<a class="step ${on === k ? 'on' : ''}" href="#show/${esc(s.id)}/${k}"><span class="step-n">${n}</span><span><b>${l}</b><span class="small">${sub}</span></span></a>`).join('<span class="step-line"></span>');
@@ -187,12 +217,21 @@ function bindShowHeader(s) {
     const menu = document.createElement('div'); menu.className = 'item-menu show-m';
     menu.innerHTML = `<a href="#show/${esc(s.id)}/scans"><b>Scan history</b><span class="small muted">Every scan on this show — who, when and what happened.</span></a>
       ${S.owner ? `<button id="m-traylabels"><b>Tray labels</b><span class="small muted">A 6×4 label per tray: big tray number, buyer and item count.</span></button>
+      <button id="m-rename"><b>Rename show</b><span class="small muted">Change the name everyone sees.</span></button>
       <button id="m-csv"><b>Export CSV</b><span class="small muted">Every item, its tray and status.</span></button>
       <button id="m-del" class="danger"><b>Delete show</b></button>` : ''}`;
     sm.parentElement.appendChild(menu);
     document.addEventListener('click', () => menu.remove(), { once: true });
     const tl = $('#m-traylabels'); if (tl) tl.onclick = async () => printPdf(await trayLabelsPdf([...S.cur.st.trays.values()], s.name), `${s.name} tray labels.pdf`);
     const cv = $('#m-csv'); if (cv) cv.onclick = () => exportCsv(s);
+    const rn = $('#m-rename'); if (rn) rn.onclick = () => {
+      const m = modal(`<div class="modal-head"><h2>Rename show</h2><button class="icon-btn" data-close>✕</button></div>
+        <label>Show name<input id="rn-name" maxlength="80" value="${esc(s.name)}"></label>
+        <div class="row"><button class="btn primary" id="rn-save">Save</button><button class="btn ghost" data-close>Cancel</button></div>`);
+      const inp = $('#rn-name', m); inp.focus(); inp.select();
+      const save = () => { const v = inp.value.trim(); if (!v) return; db.updateShow(s.id, { name: v }); m.close(); toast('Show renamed', 'ok'); window.dispatchEvent(new HashChangeEvent('hashchange')); };
+      $('#rn-save', m).onclick = save; inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); save(); } };
+    };
     const dl = $('#m-del');
     if (dl) { dl.onclick = ev2 => { ev2.stopPropagation(); confirmTap(dl, 'Tap again to delete this show for everyone', async () => { await db.deleteShow(s.id); if (S.showId === s.id) setShowId(null); toast('Show deleted', 'ok'); location.hash = '#shows'; }); dl.click(); }; }
   };
@@ -508,7 +547,7 @@ async function tabLabels(s) {
   S.refresh = null;
 }
 function packTabs(s, on) {
-  return `<div class="sub-tabs">${[['labels', '1', 'Labels'], ['pack', '2', 'Pack boxes'], ['handover', '3', 'Hand over']].map(([k, n, l]) => `<a class="${on === k ? 'on' : ''}" href="#show/${esc(s.id)}/${k}"><span class="step-n">${n}</span>${l}</a>`).join('')}</div>`;
+  return `<div class="sub-tabs">${[['labels', '1', T('Labels')], ['pack', '2', T('Pack boxes')], ['handover', '3', T('Hand over')]].map(([k, n, l]) => `<a class="${on === k ? 'on' : ''}" href="#show/${esc(s.id)}/${k}"><span class="step-n">${n}</span>${l}</a>`).join('')}</div>`;
 }
 
 // ---------- Pack & ship: Pack boxes ----------

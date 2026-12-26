@@ -7,9 +7,9 @@ import { T, setLang, lang, $, $$, esc, view, at, toast, fmtDateStr, fmtWhen, fmt
 import { parsePdfs, ordersFromCsv, planShow } from './importer.js';
 import { preShowPdf } from './labels.js';
 import { qrSvg } from './qr.js';
-import { viewDash, viewShow, noShow, showReport, phoneModal } from './views-show.js';
+import { viewDash, viewShow, viewSelect, noShow, showReport, phoneModal } from './views-show.js';
 
-const APP_VERSION = '1.5.1';
+const APP_VERSION = '1.6.0';
 const appUrl = () => location.origin + location.pathname;
 const OWNER_NAME = 'JULIAN';
 
@@ -99,7 +99,7 @@ async function onData(keys) {
     await openShow(S.cur.id); return route();
   }
   if (S.cur && keys.has('events:' + S.cur.id) && S.refresh) S.refresh();
-  if ((keys.has('shows') || keys.has('prefs')) && ['', 'shows', 'analytics'].includes(name)) route();
+  if ((keys.has('shows') || keys.has('prefs')) && ['', 'shows', 'analytics', 'dash', 'select'].includes(name)) route();
   if ((keys.has('members') || keys.has('team')) && name === 'team') route();
   if (keys.has('prefs') && S.refresh) S.refresh();
 }
@@ -131,7 +131,7 @@ function markNav(name) {
 }
 
 // ================= routing =================
-const PACKER_OK = new Set(['dash', 'tray-scan', 'trays', 'box-scan', 'settings', 'help', 'show']);
+const PACKER_OK = new Set(['dash', 'tray-scan', 'trays', 'box-scan', 'settings', 'help', 'show', 'select']);
 async function route() {
   stopCamera();
   S.scanHandler = null; S.refresh = null;
@@ -140,7 +140,7 @@ async function route() {
   const params = new URLSearchParams(qs || '');
   const parts = (path || '').split('/');
   let name = parts[0];
-  if (!name) name = isPhone() || !S.owner ? 'dash' : 'shows';
+  if (!name) name = isPhone() ? 'select' : !S.owner ? 'dash' : 'shows'; // phones open on Select a Show, like Scan2Tray Mobile
   markNav(parts[0] ? name : '');
   if (!S.owner && !PACKER_OK.has(name)) name = 'dash';
   try {
@@ -153,7 +153,7 @@ async function route() {
       if (!S.showId || !db.getShow(S.showId)) return noShow({ sort: 'Scan to Tray', trays: 'Trays', pack: 'Scan to Box' }[tab]);
       await viewShow(S.showId, tab, params);
     } else {
-      const fn = { dash: viewDash, shows: viewShows, import: viewImport, labels: viewLabels, analytics: viewAnalytics, team: viewTeam, settings: viewSettings, help: viewHelp }[name] || viewShows;
+      const fn = { select: viewSelect, dash: viewDash, shows: viewShows, import: viewImport, labels: viewLabels, analytics: viewAnalytics, team: viewTeam, settings: viewSettings, help: viewHelp }[name] || viewShows;
       await fn(params);
     }
   } catch (err) {
