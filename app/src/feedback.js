@@ -27,12 +27,12 @@ export function feedback(kind, settings, speech) {
   }
   const tts = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.TextToSpeech;
   if (settings.voice && speech && tts && window.Capacitor.isNativePlatform()) {
-    tts.stop().catch(() => {}).finally(() => tts.speak({ text: speech, lang: 'en-US', rate: 1.15 }).catch(() => {}));
+    tts.stop().catch(() => {}).finally(() => tts.speak({ text: speech, lang: settings.lang === 'es' ? 'es-US' : 'en-US', rate: 1.15 }).catch(() => {}));
   } else if (settings.voice && speech && 'speechSynthesis' in window) {
     try {
       speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(speech);
-      u.rate = 1.15; u.lang = 'en-US';
+      u.rate = 1.15; u.lang = settings.lang === 'es' ? 'es-US' : 'en-US';
       speechSynthesis.speak(u);
     } catch (e) { /* no voice */ }
   }

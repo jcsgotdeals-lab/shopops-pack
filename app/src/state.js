@@ -20,7 +20,8 @@ export function nameKey(s) { return String(s || '').toLowerCase().replace(/[^a-z
 export function nameLetters(name) { return (String(name || '').match(/[A-Za-z]/g) || []).slice(0, 3).join('').toUpperCase(); }
 export const stickerCode = (name, n) => `${nameLetters(name) || 'S'}#${n}`;
 // Show letter of a listing name: "(H) SQUISHIES" -> "H"
-const showLetter = name => { const m = String(name || '').match(/^\s*\(?\s*([A-Za-z])\s*\)/); return m ? m[1].toUpperCase() : (nameLetters(name)[0] || ''); };
+// Works for "(H)" and for two-part show letters like "(1D)" / "(2Y)" (the letter part is used).
+const showLetter = name => { const m = String(name || '').match(/^\s*\(?\s*[0-9]*([A-Za-z])[A-Za-z]*\s*\)/); return m ? m[1].toUpperCase() : (nameLetters(name)[0] || ''); };
 
 export function buildState(data, events) {
   const items = new Map((data.items || []).map(it => [it.id, { ...it, status: 'pending' }]));
@@ -65,25 +66,36 @@ export function buildState(data, events) {
 }
 
 // Which item(s) does a scanned or typed value mean?
+// Which item(s) does a scan mean? A number WITHOUT a restart letter also matches the same number in a
+// restarted listing of this show (18 -> 18 and 18B): hosts' stickers are the same in both listings, so
+// the app must not guess. The scan screen then lets the packer pick the tray from the packing slip.
 export function resolve(st, raw) {
+  const r = resolve0(st, raw);
+  if (!r.length || /\d[A-Z]$/.test(normCode(raw))) return r;
+  const extra = [];
+  for (const it of r) for (const t of twins(st, it)) if (!r.includes(t) && !extra.includes(t)) extra.push(t);
+  return r.concat(extra);
+}
+function resolve0(st, raw) {
   const code = normCode(raw);
   if (!code) return [];
   if (st.byCode.has(code)) return st.byCode.get(code);
   // our sticker format NAME-123, Scan2Tray-style "Name #123", or just "123"
-  const m = code.match(/(?:^|[^0-9])#?(\d{1,6})$/) || code.match(/^(\d{1,6})$/);
+  // a number, optionally followed by the restart letter: "18", "#18", "18B", "JSQ#18B"
+  const m = code.match(/(?:^|[^0-9])#?(\d{1,6})([A-Z])?$/) || code.match(/^(\d{1,6})([A-Z])?$/);
   if (m) {
-    const n = String(+m[1]);
+    const n = String(+m[1]) + (m[2] || '');
     const cands = st.byNum.get(n) || [];
     if (cands.length) {
       // "HSQ#602" (ours) or "DSN#825" (Scan2Tray label key): narrow by the letters, then by the show letter
-      const k = code.match(/^([A-Z]{1,4})#\d+$/);
+      const k = code.match(/^([A-Z]{1,4})#\d+[A-Z]?$/);
       if (k) {
         const exact = cands.filter(c => nameLetters(c.name) === k[1]);
         if (exact.length) return exact;
         const sameShow = cands.filter(c => showLetter(c.name) === k[1][0]);
         if (sameShow.length) return sameShow;
         // a sticker from another show's listing (e.g. a "D" sticker in the "H" show) is not this item
-        if (cands.every(c => /^\s*\(\s*[A-Za-z]\s*\)/.test(c.name || ''))) return [];
+        if (cands.every(c => /^\s*\(\s*[0-9]*[A-Za-z]+\s*\)/.test(c.name || ''))) return [];
       }
       const lead = String(raw).match(/^\s*\(\s*([A-Za-z])\s*\)/);
       if (lead && cands.length > 1) { const same = cands.filter(c => showLetter(c.name) === lead[1].toUpperCase()); if (same.length) return same; }
@@ -99,6 +111,14 @@ export function resolve(st, raw) {
   return [];
 }
 // A shipping label (tracking barcode) -> tray. USPS label barcodes carry "420"+ZIP before the tracking number.
+// The same number in a restarted listing of this show ("18" <-> "18B", "18C"...), if any.
+export function twins(st, it) {
+  if (!it || it.num == null) return [];
+  const base = String(it.num).replace(/[A-Z]$/, '');
+  const out = [];
+  for (const sfx of ['', 'B', 'C', 'D', 'E']) for (const c of st.byNum.get(base + sfx) || []) if (c.id !== it.id && nameLetters(c.name) === nameLetters(it.name) && String(c.num) !== String(it.num)) out.push(c);
+  return out;
+}
 export function trayForLabel(st, raw) {
   const code = normCode(raw).replace(/[^0-9A-Z]/g, '');
   if (code.length < 10) return null;

@@ -1,12 +1,12 @@
 // Screens for one show: dashboard, sort into trays, trays, pack boxes, courier handover,
 // overview and scan history.
 import * as db from './db.js';
-import { S, openShow, rebuild, ev, undoLast, prefs, hideRev, scanBoxHtml, bindScan, setShowId } from './ctx.js';
+import { S, openShow, rebuild, ev, undoLast, prefs, hideRev, scanBoxHtml, bindScan, setShowId, noTray } from './ctx.js';
 import {
-  counts, pct, pctFloor, resolve, trayForLabel, FLAGGED, STATUS_LABEL, people, methods, timeline, problemSummary,
+  counts, pct, pctFloor, resolve, trayForLabel, twins, FLAGGED, STATUS_LABEL, people, methods, timeline, problemSummary,
   PROBLEM_RESULTS, TYPE_LABEL, RESULT_LABEL, METHOD_LABEL, busyMs, perHour,
 } from './state.js';
-import { $, $$, esc, view, at, toast, fmtTime, fmtDay, fmtDateStr, fmtWhen, fmtDeadline, dueIn, itemName, ago, dur, money, nf, modal, confirmTap, saveFile, printPdf, readFile } from './ui.js';
+import { T, $, $$, esc, view, at, toast, fmtTime, fmtDay, fmtDateStr, fmtWhen, fmtDeadline, dueIn, itemName, ago, dur, money, nf, modal, confirmTap, saveFile, printPdf, readFile } from './ui.js';
 import { feedback } from './feedback.js';
 import { trayOrderPdf, trayLabelsPdf } from './labels.js';
 import { parseLabelsOnly } from './importer.js';
@@ -32,8 +32,8 @@ function trayTile(t, mode) {
   const done = mode === 'pack' ? t.boxDone : t.sortState === 'complete';
   const n = mode === 'pack' ? t.packed : t.inTray;
   const cls = mode === 'pack' ? (t.boxDone ? 'complete' : t.packed ? 'progress' : 'not') : t.sortState;
-  return `<button class="tray-tile ${cls}" data-tray="${t.n}">
-    <span class="tt-num">${t.n}</span>${done ? '<span class="tt-check">✓</span>' : ''}
+  return `<button class="tray-tile ${cls}${noTray(t.n) ? ' hand' : ''}" data-tray="${t.n}">
+    <span class="tt-num">${t.n}</span>${noTray(t.n) ? `<span class="tt-hand">${T('by hand')}</span>` : ''}${done ? '<span class="tt-check">✓</span>' : ''}
     <span class="tt-buyer">${esc(at(t.buyer))}</span>
     <span class="tt-count">${n}/${t.total} ${mode === 'pack' ? 'packed' : 'scanned'}</span>
     ${hideRev() ? '' : `<span class="tt-money">${money(t.list.reduce((s, i) => s + (+i.price || 0), 0))}</span>`}
@@ -218,6 +218,7 @@ async function printShow(s, mode) {
     const trays = [...S.cur.st.trays.values()].sort((a, b) => a.n - b.n);
     const ordersById = Object.fromEntries(S.cur.data.orders.map(o => [o.orderId, o]));
     const { bytes, missing } = await trayOrderPdf(trays, ordersById, files, mode, { itemCount: prefs().itemCount });
+    if (!bytes && s.pdfGone) return toast(`This show's label PDFs were removed from the cloud ${prefs().pdfDays} days after import to keep the app free. To print again, add the PDF on Pack & ship → Labels.`, 'error');
     if (!bytes) return toast(mode === 'slips' ? 'No packing slips were found for this show.' : 'No shipping labels yet. Add the labels PDF on Pack & ship → Labels.', 'error');
     saveFile(bytes, `${s.name} ${mode === 'labels' ? 'shipping labels' : mode === 'slips' ? 'packing slips' : 'labels + slips'}.pdf`);
     if (missing.length) toast(`${missing.length} tray(s) had no ${mode === 'slips' ? 'slip' : 'label'}: ${missing.slice(0, 8).map(t => t.n).join(', ')}`, 'error');
@@ -339,10 +340,10 @@ async function tabSort(s) {
     const st = S.cur.st, c = counts(st);
     view().innerHTML = showHeader(s, 'sort') + `
     <section class="panel scan-panel">
-      <div class="row between wrap"><div><h2 id="sort-count">${nf(c.inTray)} of ${nf(c.items)} scanned</h2><div class="bar wide"><i class="amber" id="sort-bar" style="width:${pct(c.inTray, c.items)}%"></i></div><span class="muted small" id="pack-count">${c.packed}/${c.items} packed</span></div>
+      <div class="row between wrap"><div><h2 id="sort-count">${T('{0} of {1} scanned', nf(c.inTray), nf(c.items))}</h2><div class="bar wide"><i class="amber" id="sort-bar" style="width:${pct(c.inTray, c.items)}%"></i></div><span class="muted small" id="pack-count">${T('{0}/{1} packed', c.packed, c.items)}</span></div>
       ${S.owner ? '<button class="btn dark desk" id="phone-btn">📱 Scan with your phone</button>' : ''}</div>
-      ${scanBoxHtml('Scan barcode or type item name…', { undoMenu: S.owner })}
-      <div id="result" class="result idle"><span class="muted">Scan a sticker to see its tray.</span></div>
+      ${scanBoxHtml(T('Scan barcode or type item name…'), { undoMenu: S.owner })}
+      <div id="result" class="result idle"><span class="muted">${T('Scan a sticker to see its tray.')}</span></div>
       <ul class="recent mob" id="recent"></ul>
     </section>
     <div class="row between wrap desk"><h2>Trays · ${c.trays}</h2><input id="tray-q" class="search" placeholder="Search by username, tray number, sticker…"></div>
@@ -354,8 +355,8 @@ async function tabSort(s) {
     const pb = $('#phone-btn'); if (pb) pb.onclick = phoneModal;
     $('#undo-btn').onclick = () => {
       const orig = undoLast();
-      if (!orig) return toast('Nothing to undo yet');
-      banner('warn', `<span class="label">Undone</span><span class="big-code">#${esc(S.cur.st.items.get(orig.it)?.num ?? orig.c ?? '')}</span><span class="muted">Back to not scanned</span>`);
+      if (!orig) return toast(T('Nothing to undo yet'));
+      banner('warn', `<span class="label">${T('Undone')}</span><span class="big-code">#${esc(S.cur.st.items.get(orig.it)?.num ?? orig.c ?? '')}</span><span class="muted">${T('Back to not scanned')}</span>`);
       updateNumbers();
     };
     const um = $('#undo-more');
@@ -375,16 +376,16 @@ async function tabSort(s) {
     const g = $('#grid'); if (!g) return;
     const ql = q.trim().toLowerCase();
     const trays = [...S.cur.st.trays.values()].sort((a, b) => a.n - b.n)
-      .filter(t => !ql || String(t.n) === ql || t.buyer.toLowerCase().includes(ql.replace(/^@/, '')) || t.list.some(i => String(i.num) === ql.replace(/^#/, '')));
+      .filter(t => !ql || String(t.n) === ql || t.buyer.toLowerCase().includes(ql.replace(/^@/, '')) || t.list.some(i => String(i.num).toLowerCase() === ql.replace(/^#/, '')));
     g.innerHTML = trays.map(t => trayTile(t, 'sort')).join('') || '<p class="muted">No trays match.</p>';
     $$('[data-tray]', g).forEach(b => { b.onclick = () => openTrayDrawer(+b.dataset.tray); });
   };
   const drawRecent = () => { const r = $('#recent'); if (r) r.innerHTML = recent.slice(0, 12).map(x => `<li class="${x.k}"><span class="code">${esc(x.code)}</span><span>${esc(x.label)}</span><span class="muted small">${fmtTime(x.t)}</span></li>`).join(''); };
   const updateNumbers = () => {
     const c = counts(S.cur.st);
-    const sc = $('#sort-count'); if (sc) sc.textContent = `${nf(c.inTray)} of ${nf(c.items)} scanned`;
+    const sc = $('#sort-count'); if (sc) sc.textContent = T('{0} of {1} scanned', nf(c.inTray), nf(c.items));
     const sb = $('#sort-bar'); if (sb) sb.style.width = pct(c.inTray, c.items) + '%';
-    const pc = $('#pack-count'); if (pc) pc.textContent = `${c.packed}/${c.items} packed`;
+    const pc = $('#pack-count'); if (pc) pc.textContent = T('{0}/{1} packed', c.packed, c.items);
     drawGrid(); drawRecent(); updateSteps(s, 'sort');
   };
   const onScan = (raw, m) => {
@@ -393,33 +394,43 @@ async function tabSort(s) {
     const push = (code, label, k) => { recent.unshift({ code, label, k, t: Date.now() }); };
     if (!cands.length) {
       ev({ ty: 'tray', r: 'notfound', c: raw, m });
-      banner('error', `<span class="label">Not in this show</span><span class="big-code">${esc(raw)}</span><span class="muted">This sticker isn't on any order. Check the listing name and number, or that you picked the right show.</span>`);
-      feedback('error', S.settings, 'Not found'); push(raw, 'Not found', 'error'); return updateNumbers();
+      banner('error', `<span class="label">${T('Not in this show')}</span><span class="big-code">${esc(raw)}</span><span class="muted">${T("This sticker isn't on any order. Check the listing name and number, or that you picked the right show.")}</span>`);
+      feedback('error', S.settings, T('Not found')); push(raw, T('Not found'), 'error'); return updateNumbers();
     }
     const open = cands.filter(i => i.status === 'pending' || FLAGGED.includes(i.status));
     if (open.length > 1) {
       ev({ ty: 'tray', r: 'ambiguous', c: raw, m });
-      banner('warn', `<span class="label">More than one match</span><span class="big-code">${esc(raw)}</span><span class="muted">Could be ${[...new Set(open.map(i => i.tray))].slice(0, 6).map(n => 'tray ' + n).join(', ')}. Scan the barcode instead of typing the number.</span>`);
-      feedback('warn', S.settings, 'More than one match'); push(raw, 'Ambiguous', 'warn'); return updateNumbers();
+      // Same number on more than one item (a listing that restarted at #1): show each choice, the packer picks from the slip.
+      banner('warn', `<span class="label">${T('More than one match')}</span><span class="big-code">${esc(raw)}</span><span class="muted">${T('This number is on {0} items in this show. Check the packing slip, then tap the right tray.', open.length)}</span>
+        <div class="pick-row">${open.slice(0, 6).map(i => `<button type="button" class="btn pick-tray" data-pick="${esc(i.id)}"><b>${T('Tray {0}', i.tray)}</b><span class="small">${esc(at(st.trays.get(i.tray)?.buyer))}</span><span class="small muted">${esc(itemName(i).slice(-26))}${hideRev() ? '' : ' · ' + money(+i.price || 0)}</span></button>`).join('')}</div>`);
+      $$('[data-pick]').forEach(btn => { btn.onclick = () => { const it = S.cur.st.items.get(btn.dataset.pick); if (it && (it.status === 'pending' || FLAGGED.includes(it.status))) accept(it, raw, 'tap'); }; });
+      feedback('warn', S.settings, T('More than one match')); push(raw, T('More than one match'), 'warn'); return updateNumbers();
     }
     if (!open.length) {
       const it = cands[0];
       if (it.status === 'cancelled') {
         ev({ ty: 'tray', r: 'dup', c: raw, it: it.id, tr: it.tray, m });
-        banner('warn', `<span class="label">Cancelled order</span><span class="big-code">#${esc(it.num)}</span><span class="muted">This item was marked as cancelled. Set it aside.</span>`);
-        feedback('warn', S.settings, 'Cancelled'); push('#' + it.num, 'Cancelled', 'warn'); return updateNumbers();
+        banner('warn', `<span class="label">${T('Cancelled order')}</span><span class="big-code">#${esc(it.num)}</span><span class="muted">${T('This item was marked as cancelled. Set it aside.')}</span>`);
+        feedback('warn', S.settings, T('Cancelled')); push('#' + it.num, T('Cancelled'), 'warn'); return updateNumbers();
       }
       ev({ ty: 'tray', r: 'dup', c: raw, it: it.id, tr: it.tray, m });
-      banner('warn', `<span class="label">Already scanned · goes in</span><span class="tray-num huge">${it.tray}</span><span class="buyer-big">${esc(at(st.trays.get(it.tray)?.buyer))}</span>`);
-      feedback('warn', S.settings, `Tray ${it.tray}`); push('#' + it.num, 'Repeat · tray ' + it.tray, 'warn'); return updateNumbers();
+      // the same number may also exist in a restarted listing of this show (18 and 18B): say so instead of guessing
+      const tw = twins(st, it).filter(x => x.status === 'pending' || FLAGGED.includes(x.status));
+      banner('warn', `<span class="label">${T('Already scanned · goes in')}</span><span class="tray-num huge">${it.tray}</span><span class="buyer-big">${esc(at(st.trays.get(it.tray)?.buyer))}</span>${noTray(it.tray) ? `<span class="done-tag hand">${T('Over tray {0} — no tray, pack by hand', prefs().trayLimit)}</span>` : ''}${tw.map(x => `<span class="muted twin">${T('If this sticker says {0}, it goes in tray {1}.', '#' + esc(x.num), x.tray)}</span>`).join('')}`);
+      feedback('warn', S.settings, T('Tray {0}', it.tray)); push('#' + it.num, T('Already scanned · goes in') + ' ' + it.tray, 'warn'); return updateNumbers();
     }
-    const it = open[0];
+    accept(open[0], raw, m);
+  };
+  // Put one item in its tray and show the big tray number
+  const accept = (it, raw, m) => {
+    const push = (code, label, k) => { recent.unshift({ code, label, k, t: Date.now() }); };
     ev({ ty: 'tray', r: 'ok', c: raw, it: it.id, tr: it.tray, m });
     const t = S.cur.st.trays.get(it.tray);
     const complete = t.sortState === 'complete';
-    banner('ok', `<span class="label">#${esc(it.num ?? '')} · goes in</span><span class="tray-num huge">${it.tray}</span><span class="buyer-big">${esc(at(t.buyer))} · ${t.inTray} / ${t.total}</span>${complete ? '<span class="done-tag">Tray complete</span>' : ''}`);
-    feedback(complete ? 'done' : 'ok', S.settings, `Tray ${it.tray}`);
-    push('#' + (it.num ?? raw), 'Tray ' + it.tray, 'ok');
+    const hand = noTray(it.tray);
+    banner('ok', `<span class="label">#${esc(it.num ?? '')} · ${T('goes in')}</span><span class="tray-num huge">${it.tray}</span><span class="buyer-big">${esc(at(t.buyer))} · ${t.inTray} / ${t.total}</span>${hand ? `<span class="done-tag hand">${T('Over tray {0} — no tray, pack by hand', prefs().trayLimit)}</span>` : ''}${complete ? `<span class="done-tag">${T('Tray complete')}</span>` : ''}`);
+    feedback(complete ? 'done' : 'ok', S.settings, T('Tray {0}', it.tray) + (hand ? '. ' + T('by hand') : ''));
+    push('#' + (it.num ?? raw), T('Tray {0}', it.tray), 'ok');
     updateNumbers();
   };
   draw();
@@ -486,7 +497,7 @@ async function tabLabels(s) {
         for (const a of r.assignments) { const o = byId.get(a.order.orderId); o.labelPages = [a.ref]; o.tracking = [...new Set([...(o.tracking || []), ...a.tracking])]; }
         data.trays.forEach(t => { t.tracking = [...new Set(t.orderIds.flatMap(id => byId.get(id)?.tracking || []))]; });
         db.putFile(file);
-        await db.updateShowData(s.id, data, { hasLabels: true });
+        await db.updateShowData(s.id, data, { hasLabels: true, pdfGone: 0 });
         S.cur.version = db.getShow(s.id).dataVersion; rebuild();
         toast(`Matched ${r.assignments.length} labels${r.positional ? ' (by page order)' : ''}${r.leftovers.length ? ', ' + r.leftovers.length + ' pages unmatched' : ''}`, 'ok');
         s = db.getShow(s.id); draw();
@@ -511,9 +522,9 @@ async function tabPack(s, params) {
     ${never.length ? `<details class="warn-bar"><summary><b>Fix before packing:</b> ${never.length} item${never.length === 1 ? '' : 's'} never scanned into a tray <span class="right">Show</span></summary>
       <ul class="plain small">${never.slice(0, 40).map(i => `<li>#${i.num ?? '?'} · tray ${i.tray} · ${esc(at(st.trays.get(i.tray)?.buyer))}</li>`).join('')}</ul></details>` : ''}
     <section class="panel scan-panel">
-      <div class="row between wrap">${scanBoxHtml('Scan or type a barcode then press Enter')}${S.owner ? '<button class="btn dark desk" id="phone-btn">📱 Scan with your phone</button>' : ''}</div>
+      <div class="row between wrap">${scanBoxHtml(T('Scan or type a barcode then press Enter'))}${S.owner ? '<button class="btn dark desk" id="phone-btn">📱 Scan with your phone</button>' : ''}</div>
       <p class="muted small">Scan each item into the box — or just scan the parcel's postage label and we'll tell you if anything's missing.</p>
-      <div id="result" class="result idle"><span class="muted">${openN ? 'Packing tray ' + openN : 'No box open'}</span></div>
+      <div id="result" class="result idle"><span class="muted">${openN ? T('Packing tray {0}', openN) : T('No box open')}</span></div>
     </section>
     <div class="pack-grid"><div id="box"></div>
       <aside class="card pack-side"><b>${c.boxesDone} of ${c.trays} boxes packed</b><div class="bar"><i class="green" style="width:${pct(c.boxesDone, c.trays)}%"></i></div><span class="muted small">${c.packed} of ${c.items} items packed</span>
@@ -542,11 +553,11 @@ async function tabPack(s, params) {
     }
     const allIn = t.packed >= t.total;
     el.innerHTML = `<div class="card box-open"><div class="row between wrap"><div class="row"><span class="tray-num xl">${t.n}</span><div><h2>${esc(at(t.buyer))}</h2><p class="muted">${t.packed} of ${t.total} packed${t.boxDone ? ' · <b class="green">Box finished</b>' : ''}</p></div></div>
-      <div class="row wrap gap-s">${allIn && !t.boxDone ? '<button class="btn primary" id="finish">Finish box</button>' : ''}${!allIn ? '<button class="btn ghost" id="pack-all">Mark all packed</button>' : ''}<button class="btn ghost" id="close-box">Close box</button></div></div>
+      <div class="row wrap gap-s">${allIn && !t.boxDone ? `<button class="btn primary" id="finish">${T('Finish box')}</button>` : ''}${!allIn ? `<button class="btn ghost" id="pack-all">${T('Mark all packed')}</button>` : ''}<button class="btn ghost" id="close-box">${T('Close box')}</button></div></div>
       ${allIn && !t.boxDone ? `<p class="hint">${t.tracking?.length ? 'All in — scan the postage label to finish.' : 'All in — tap Finish box (no label on file to scan).'}</p>` : ''}
       <ul class="checklist">${t.list.map(i => `<li class="${i.status === 'packed' ? 'done' : ''} st-${i.status}"><span class="box-ck"></span><span class="chip num">#${i.num ?? '?'}</span><span class="grow small">${esc(itemName(i))}</span><span class="small muted">${STATUS_LABEL[i.status]}</span></li>`).join('')}</ul></div>`;
-    const fin = $('#finish', el); if (fin) fin.onclick = () => { ev({ ty: 'finish', r: 'ok', tr: t.n, m: 'tap' }); feedback('done', S.settings, `Tray ${t.n} done`); banner('ok', `<span class="label">Box finished</span><span class="tray-num huge">${t.n}</span>`); openN = null; drawBox(); drawList(); };
-    const pa = $('#pack-all', el); if (pa) confirmTap(pa, 'Tap again to confirm', () => { t.list.filter(i => i.status !== 'packed' && i.status !== 'cancelled').forEach(i => ev({ ty: 'box', r: 'ok', it: i.id, tr: t.n, m: 'tap' })); drawBox(); drawList(); });
+    const fin = $('#finish', el); if (fin) fin.onclick = () => { ev({ ty: 'finish', r: 'ok', tr: t.n, m: 'tap' }); feedback('done', S.settings, T('Tray {0} done', t.n)); banner('ok', `<span class="label">${T('Box finished')}</span><span class="tray-num huge">${t.n}</span>`); openN = null; drawBox(); drawList(); };
+    const pa = $('#pack-all', el); if (pa) confirmTap(pa, T('Tap again to confirm'), () => { t.list.filter(i => i.status !== 'packed' && i.status !== 'cancelled').forEach(i => ev({ ty: 'box', r: 'ok', it: i.id, tr: t.n, m: 'tap' })); drawBox(); drawList(); });
     $('#close-box', el).onclick = () => { openN = null; drawBox(); };
   };
   const drawList = () => {
@@ -563,19 +574,19 @@ async function tabPack(s, params) {
     if (lt) { // a postage label
       if (openN != null && lt.n !== openN) {
         ev({ ty: 'label', r: 'mismatch', c: raw, tr: openN, m });
-        banner('error', `<span class="label">Wrong label</span><span class="tray-num huge">${lt.n}</span><span class="buyer-big">This label is for tray ${lt.n} · ${esc(at(lt.buyer))}, not tray ${openN}</span>`);
-        return feedback('error', S.settings, `Wrong label. Tray ${lt.n}`);
+        banner('error', `<span class="label">${T('Wrong label')}</span><span class="tray-num huge">${lt.n}</span><span class="buyer-big">${T('This label is for tray {0} · {1}, not tray {2}', lt.n, esc(at(lt.buyer)), openN)}</span>`);
+        return feedback('error', S.settings, T('Wrong label. Tray {0}', lt.n));
       }
       openN = lt.n;
       const missing = lt.list.filter(i => i.status !== 'packed' && i.status !== 'cancelled');
       if (missing.length) {
         ev({ ty: 'label', r: 'incomplete', c: raw, tr: lt.n, m });
-        banner('error', `<span class="label">${missing.length} item${missing.length === 1 ? '' : 's'} missing from this box</span><span class="tray-num huge">${lt.n}</span><span class="muted">${missing.slice(0, 10).map(i => '#' + (i.num ?? '?')).join(', ')}</span>`);
-        feedback('error', S.settings, `${missing.length} missing`);
+        banner('error', `<span class="label">${T('{0} missing from this box', missing.length)}</span><span class="tray-num huge">${lt.n}</span><span class="muted">${missing.slice(0, 10).map(i => '#' + (i.num ?? '?')).join(', ')}</span>`);
+        feedback('error', S.settings, T('{0} missing', missing.length));
       } else {
         ev({ ty: 'label', r: 'verified', c: raw, tr: lt.n, m });
-        banner('ok', `<span class="label">Label verified · box done</span><span class="tray-num huge">${lt.n}</span><span class="buyer-big">${esc(at(lt.buyer))} · seal it</span>`);
-        feedback('done', S.settings, `Tray ${lt.n} done`);
+        banner('ok', `<span class="label">${T('Label verified · box done')}</span><span class="tray-num huge">${lt.n}</span><span class="buyer-big">${esc(at(lt.buyer))} · ${T('seal it')}</span>`);
+        feedback('done', S.settings, T('Tray {0} done', lt.n));
         openN = null;
       }
       drawBox(); drawList(); return;
@@ -583,28 +594,35 @@ async function tabPack(s, params) {
     const cands = resolve(st, raw);
     if (!cands.length) {
       ev({ ty: 'box', r: 'notfound', c: raw, m });
-      banner('error', `<span class="label">Not in this show</span><span class="big-code">${esc(raw)}</span>`);
-      return feedback('error', S.settings, 'Not found');
+      banner('error', `<span class="label">${T('Not in this show')}</span><span class="big-code">${esc(raw)}</span>`);
+      return feedback('error', S.settings, T('Not found'));
+    }
+    // No box open and the number exists in more than one package (restarted listing): don't guess the box.
+    const openC = cands.filter(i => i.status !== 'packed' && i.status !== 'cancelled');
+    if (openN == null && new Set(openC.map(i => i.tray)).size > 1) {
+      ev({ ty: 'box', r: 'ambiguous', c: raw, m });
+      banner('warn', `<span class="label">${T('More than one match')}</span><span class="big-code">${esc(raw)}</span><span class="muted">${T('Open the box first: scan its postage label or pick the tray, then scan the item.')} (${[...new Set(openC.map(i => i.tray))].slice(0, 6).map(n => T('tray {0}', n)).join(', ')})</span>`);
+      return feedback('warn', S.settings, T('More than one match'));
     }
     let it = cands.length === 1 ? cands[0] : (openN != null ? cands.find(i => i.tray === openN) : null) || cands.find(i => i.status !== 'packed');
     if (!it) it = cands[0];
     if (openN == null) openN = it.tray;
     if (it.tray !== openN) {
       ev({ ty: 'box', r: 'wrong', c: raw, it: it.id, tr: openN, m });
-      banner('error', `<span class="label">Wrong box</span><span class="big-code">#${esc(it.num ?? raw)}</span><span class="buyer-big">Belongs in tray ${it.tray} · ${esc(at(st.trays.get(it.tray)?.buyer))}</span>`);
-      return feedback('error', S.settings, `Wrong box. Tray ${it.tray}`);
+      banner('error', `<span class="label">${T('Wrong box')}</span><span class="big-code">#${esc(it.num ?? raw)}</span><span class="buyer-big">${T('Belongs in tray {0}', it.tray)} · ${esc(at(st.trays.get(it.tray)?.buyer))}</span>`);
+      return feedback('error', S.settings, T('Wrong box. Tray {0}', it.tray));
     }
     if (it.status === 'packed') {
       ev({ ty: 'box', r: 'dup', c: raw, it: it.id, tr: it.tray, m });
-      banner('warn', `<span class="label">Already packed</span><span class="big-code">#${esc(it.num ?? raw)}</span>`);
-      feedback('warn', S.settings, 'Already packed');
+      banner('warn', `<span class="label">${T('Already packed')}</span><span class="big-code">#${esc(it.num ?? raw)}</span>`);
+      feedback('warn', S.settings, T('Already packed'));
     } else {
       ev({ ty: 'box', r: 'ok', c: raw, it: it.id, tr: it.tray, m });
       const t = S.cur.st.trays.get(it.tray);
       const left = t.total - t.packed;
-      banner(left ? 'ok' : 'ok', left ? `<span class="label">Packed</span><span class="big-code">#${esc(it.num ?? raw)}</span><span class="muted">${left} left for ${esc(at(t.buyer))}</span>`
-        : `<span class="label">Box complete</span><span class="tray-num huge">${t.n}</span><span class="buyer-big">${t.tracking?.length ? 'Scan the postage label to finish' : 'Tap Finish box'}</span>`);
-      feedback(left ? 'ok' : 'done', S.settings, left ? `${left} left` : `Tray ${t.n} complete`);
+      banner('ok', left ? `<span class="label">${T('Packed')}</span><span class="big-code">#${esc(it.num ?? raw)}</span><span class="muted">${T('{0} left for {1}', left, esc(at(t.buyer)))}</span>`
+        : `<span class="label">${T('Box complete')}</span><span class="tray-num huge">${t.n}</span><span class="buyer-big">${t.tracking?.length ? T('Scan the postage label to finish') : T('Tap Finish box')}</span>`);
+      feedback(left ? 'ok' : 'done', S.settings, left ? T('{0} left', left) : T('Tray {0} complete', t.n));
     }
     drawBox(); drawList();
   };

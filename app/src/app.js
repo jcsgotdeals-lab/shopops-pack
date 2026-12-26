@@ -3,13 +3,13 @@
 import * as db from './db.js';
 import { S, setShowId, prefs, hideRev, stopCamera, openShow } from './ctx.js';
 import { counts, pct, pctFloor, buildState, METHOD_LABEL, nameKey } from './state.js';
-import { $, $$, esc, view, at, toast, fmtDateStr, fmtWhen, fmtDeadline, ago, dur, money, nf, modal, confirmTap, saveFile, printPdf, readFile, readText, isPhone } from './ui.js';
+import { T, setLang, lang, $, $$, esc, view, at, toast, fmtDateStr, fmtWhen, fmtDeadline, ago, dur, money, nf, modal, confirmTap, saveFile, printPdf, readFile, readText, isPhone } from './ui.js';
 import { parsePdfs, ordersFromCsv, planShow } from './importer.js';
 import { preShowPdf } from './labels.js';
 import { qrSvg } from './qr.js';
 import { viewDash, viewShow, noShow, showReport, phoneModal } from './views-show.js';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 const appUrl = () => location.origin + location.pathname;
 const OWNER_NAME = 'JULIAN';
 
@@ -18,6 +18,7 @@ async function boot() {
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('./sw.js').catch(() => {});
   window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); window.__installPrompt = e; });
   db.start();
+  setLang(S.settings.lang || ((navigator.language || '').toLowerCase().startsWith('es') ? 'es' : 'en'));
   let lastErr = 0;
   db.onError(err => {
     if (Date.now() - lastErr < 10000) return; lastErr = Date.now();
@@ -65,6 +66,27 @@ function startApp() {
   else { const latest = db.shows().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0]; if (latest) S.showId = latest.id; }
   if (location.search.includes('join=')) history.replaceState(null, '', location.pathname + location.hash);
   db.onChange(onData);
+  db.resumeOutbox(); // send scans that were made just before the app was last closed
+  // Storage clean-up, owner's device only, at most twice a day (see db.cleanUp)
+  if (S.owner) setTimeout(async () => {
+    try {
+      const last = +localStorage.getItem('cleanAt') || 0;
+      if (Date.now() - last < 12 * 3600000) return;
+      localStorage.setItem('cleanAt', String(Date.now()));
+      const p = prefs();
+      const r = await db.cleanUp({ pdfDays: +p.pdfDays || 0, showDays: +p.showDays || 0 });
+      if (r.pdfs.length || r.shows.length) console.log('Storage clean-up:', JSON.stringify(r));
+    } catch (e) { console.error(e); }
+  }, window.__cleanDelay || 20000);
+  // Tell the packer when the internet is gone (scanning keeps working)
+  const netBar = () => {
+    let el = $('#netbar');
+    if (!el) { el = document.createElement('div'); el.id = 'netbar'; el.className = 'netbar'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+    el.hidden = navigator.onLine !== false;
+    el.textContent = T('Offline — keep scanning. Scans are saved on this device and sent when the internet is back.');
+    document.body.classList.toggle('is-offline', !el.hidden);
+  };
+  window.addEventListener('online', netBar); window.addEventListener('offline', netBar); netBar();
   window.addEventListener('hashchange', route);
   route();
 }
@@ -94,8 +116,8 @@ const ICON = {
 };
 function buildShell() {
   const nav = S.owner ? OWNER_NAV : PACKER_NAV;
-  $('#top-nav').innerHTML = nav.map(([k, l]) => `<a href="#${k}" data-nav="${k}">${l}</a>`).join('');
-  $('#tabbar').innerHTML = ['dash', 'tray-scan', 'trays', 'box-scan', 'settings'].map(k => `<a href="#${k}" data-nav="${k}"><svg viewBox="0 0 24 24">${ICON[k]}</svg><span>${{ dash: 'Dashboard', 'tray-scan': 'Scan to Tray', trays: 'Trays', 'box-scan': 'Scan to Box', settings: 'Settings' }[k]}</span></a>`).join('');
+  $('#top-nav').innerHTML = nav.map(([k, l]) => `<a href="#${k}" data-nav="${k}">${T(l)}</a>`).join('');
+  $('#tabbar').innerHTML = ['dash', 'tray-scan', 'trays', 'box-scan', 'settings'].map(k => `<a href="#${k}" data-nav="${k}"><svg viewBox="0 0 24 24">${ICON[k]}</svg><span>${T({ dash: 'Dashboard', 'tray-scan': 'Scan to Tray', trays: 'Trays', 'box-scan': 'Scan to Box', settings: 'Settings' }[k])}</span></a>`).join('');
   $('#who').textContent = S.owner ? (S.settings.deviceName || 'Owner') : S.me?.name || '';
 }
 function markNav(name) {
@@ -301,10 +323,21 @@ function viewImport() {
 }
 function drawPreview() {
   const p = pending;
-  const plan = planShow(p.parsed.orders);
+  const plan = planShow(p.parsed.orders, { firstListing: p.firstListing });
   const noNum = p.parsed.orders.filter(o => !o.items.length);
   const withLabel = p.parsed.orders.filter(o => o.labelPages.length).length;
   const buyers = new Set(plan.trays.map(t => t.buyerKey)).size;
+  const lim = +prefs().trayLimit || 0, per = +prefs().perTray || 24;
+  const over = lim ? plan.trays.filter(t => t.n > lim) : [];
+  const bigBox = plan.trays.filter(t => t.items.length > per);
+  const showNames = [...new Set(p.parsed.orders.map(o => (o.showName || '').replace(/\s+/g, ' ').trim()).filter(Boolean))];
+  const rs = plan.notes?.restarts || [], rep = plan.notes?.sameListingRepeats || 0;
+  const checks = `
+    ${showNames.length > 1 ? `<p class="notice bad" id="chk-shows"><b>Stop — more than one show in this PDF.</b> The slips name ${showNames.length} different LIVE shows: ${showNames.map(n => '“' + esc(n) + '”').join(', ')}. Each import should hold one show only. Tap Discard unless you meant to.</p>` : ''}
+    ${rs.length ? `<p class="notice" id="chk-restart"><b>A listing restarted at #1 in this show.</b> ${rs.map(r => (r.sfx ? `“${esc(r.name)}” (${r.count} items): its stickers must read <b>1${r.sfx}, 2${r.sfx}, 3${r.sfx}…</b>` : `“${esc(r.name)}” (${r.count} items) keeps plain numbers`)).join('; ')}. A sticker with its letter (18${rs.find(r => r.sfx)?.sfx || 'B'}) goes straight to the right tray. A plain number that is in both listings makes the scan screen show both trays, and the packer taps the right one from the packing slip. The letters only matter if the host wrote them on the stickers; ${rs.length === 2 ? '<button class="link" id="swap-restart" type="button">swap which listing has the letter</button>' : ''}.</p>` : ''}
+    ${rep ? `<p class="notice" id="chk-repeat"><b>${rep} sticker number${rep === 1 ? ' is' : 's are'} used twice inside the same listing.</b> No app can tell those items apart: when one is scanned it will say "more than one match" and name the trays. Check the packing slip for those.</p>` : ''}
+    ${bigBox.length ? `<p class="notice" id="chk-big">${bigBox.length} package${bigBox.length === 1 ? ' has' : 's have'} more than ${per} items (largest: ${Math.max(...bigBox.map(t => t.items.length))}). They will need more than one box: trays ${bigBox.slice(0, 8).map(t => t.n).join(', ')}.</p>` : ''}
+    ${over.length ? `<p class="notice" id="chk-limit">${over.length} package${over.length === 1 ? '' : 's'} (${over.reduce((n, t) => n + t.items.length, 0)} items) come after tray ${lim}. There is no tray for them: the scan screen will say "pack by hand". They are the smallest packages.</p>` : ''}`;
   $('#preview').innerHTML = `<section class="panel">
     <h2>Check before creating trays</h2>
     <div class="kpis"><span><b>${p.parsed.orders.length}</b> orders</span><span><b>${plan.items.length}</b> items</span><span><b>${buyers}</b> buyers</span><span><b>${plan.trays.length}</b> trays</span><span><b>${withLabel}</b> labels matched</span></div>
@@ -313,6 +346,7 @@ function drawPreview() {
     ${!p.parsed.labelPages && p.files.length ? '<p class="notice">Packing slips only — add the shipping labels later on the show\'s Labels step.</p>' : ''}
     ${plan.trays.length > buyers ? `<p class="muted small">${plan.trays.length - buyers} buyer${plan.trays.length - buyers === 1 ? ' has' : 's have'} more than one package, so they get one tray per package (each package has its own label).</p>` : ''}
     ${shipByOf(p.parsed.orders) ? `<p class="muted small">Ship by <b>${esc(fmtDeadline(shipByOf(p.parsed.orders)))}</b> (TikTok's "In transit by" on the slips).</p>` : ''}
+    ${checks}
     <div id="dup"></div>
     <div class="grid2"><label>Show name<input id="pv-name" value="${esc(p.name)}"></label><label>Show date<input id="pv-date" type="date" value="${esc(p.date)}"></label></div>
     <details><summary>See the trays (${plan.trays.length})</summary><div class="table-wrap"><table class="tbl"><thead><tr><th>Tray</th><th>Buyer</th><th>Items</th><th>Stickers</th></tr></thead><tbody>
@@ -321,6 +355,7 @@ function drawPreview() {
     <div class="row"><button class="btn primary" id="create">Create show</button><button class="btn ghost" id="discard">Discard</button></div>
   </section>`;
   checkDuplicates(p.parsed.orders);
+  const sw = $('#swap-restart'); if (sw) sw.onclick = () => { p.firstListing = nameKey(rs.find(r => r.sfx).name); drawPreview(); };
   $('#pv-name').oninput = e => { p.name = e.target.value; };
   $('#pv-date').oninput = e => { p.date = e.target.value; };
   $('#discard').onclick = () => { pending = null; viewImport(); };
@@ -344,7 +379,7 @@ async function checkDuplicates(orders) {
   const box = $('#dup'); if (!box) return;
   const ids = new Set(orders.map(o => o.orderId));
   const hits = [];
-  const recent = db.shows().filter(s => !s.sample).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 30);
+  const recent = db.shows().filter(s => !s.sample).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 12);
   for (const s of recent) {
     try {
       const d = await db.showData(s.id);
@@ -550,6 +585,10 @@ function viewSettings() {
   ${S.owner ? `<section class="panel"><h2>Packing</h2>
     <label>Packing mode<select id="p-mode"><option value="post" selected>Post-show — sort everything after the live</option><option value="live" disabled>Live — trays as items sell (needs a live sales feed; TikTok doesn't share one)</option></select></label>
     <p class="muted small">Trays: one per package, biggest package gets Tray 1 — the same as Scan2Tray.</p>
+    <label>Physical trays you have<input type="number" id="p-limit" min="0" max="2000" value="${+p.trayLimit || 0}"></label>
+    <span class="muted small">Packages numbered past this have no tray: scan screens say "pack by hand". 0 = no limit.</span>
+    <div class="grid2"><label>Remove label PDFs from the cloud after (days)<input type="number" id="p-pdfdays" min="0" max="365" value="${+p.pdfDays || 0}"></label><label>Remove whole shows after (days)<input type="number" id="p-showdays" min="0" max="3650" value="${+p.showDays || 0}"></label></div>
+    <span class="muted small">Keeps the free database from filling up. PDFs go once every box of the show is packed (or after 10 days); trays and scan history stay until the show itself is removed. 0 = never.</span>
     ${tog('p-count', p.itemCount, 'Show item count on labels', 'Stamps "N items" next to the tray number on shipping labels.')}
     ${tog('p-hide', p.hideRevenue, 'Hide show revenue', 'Hides sales amounts on every screen — handy when packers look at the screen.')}
   </section>` : ''}
@@ -564,6 +603,7 @@ function viewSettings() {
       <li>Make sure <b>Code 128</b> is switched on (stickers) along with the usual shipping-label codes.</li>
       <li>Here, turn on <b>Dedicated scanner mode</b>, open Scan to Tray and press the trigger.</li></ol>
       <p class="muted">USB and Bluetooth hand scanners work the same way on a computer — no setting needed.</p></details>
+    <label>${T('Language')} / Idioma<select id="d-lang"><option value="en" ${lang() === 'en' ? 'selected' : ''}>English</option><option value="es" ${lang() === 'es' ? 'selected' : ''}>Español</option></select></label>
     ${tog('d-sounds', st.sounds, 'Sounds', 'Beep for good scans, buzz for problems.')}
     ${tog('d-voice', st.voice, 'Say the tray number out loud')}
     ${tog('d-vibrate', st.vibrate, 'Vibrate on problems')}
@@ -588,6 +628,9 @@ function viewSettings() {
     $('#p-count').onchange = e => db.savePrefs({ itemCount: e.target.checked }).then(() => toast('Saved', 'ok'));
     $('#p-hide').onchange = e => db.savePrefs({ hideRevenue: e.target.checked }).then(() => toast('Saved', 'ok'));
   }
+  const dl = $('#d-lang'); if (dl) dl.onchange = () => { S.settings.lang = dl.value; saveLocal(); setLang(dl.value); buildShell(); route(); };
+  for (const [id, key] of [['p-pdfdays', 'pdfDays'], ['p-showdays', 'showDays']]) { const el = $('#' + id); if (el) el.onchange = () => db.savePrefs({ [key]: Math.max(0, parseInt(el.value, 10) || 0) }).then(() => toast('Saved', 'ok')); }
+  const pl = $('#p-limit'); if (pl) pl.onchange = () => db.savePrefs({ trayLimit: Math.max(0, parseInt(pl.value, 10) || 0) }).then(() => toast('Saved', 'ok'));
   const ins = $('#install'); if (ins) ins.onclick = () => window.__installPrompt.prompt();
   $('#signout').onclick = () => db.signOut();
 }

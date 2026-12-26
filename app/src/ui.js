@@ -1,4 +1,38 @@
 // Small shared UI helpers.
+// ---- language (English / Español) for the packing screens ----
+const ES = {
+  'Dashboard': 'Panel', 'Scan to Tray': 'A bandeja', 'Trays': 'Bandejas', 'Scan to Box': 'A caja', 'Settings': 'Ajustes', 'Help': 'Ayuda',
+  '{0} of {1} scanned': '{0} de {1} escaneados', '{0}/{1} packed': '{0}/{1} empacados',
+  'Scan barcode or type item name…': 'Escanea el código o escribe el número…',
+  'Scan or type a barcode then press Enter': 'Escanea o escribe el código y pulsa Enter',
+  'Scan a sticker to see its tray.': 'Escanea una etiqueta para ver su bandeja.',
+  'Not in this show': 'No es de este show', 'Not found': 'No encontrado',
+  "This sticker isn't on any order. Check the listing name and number, or that you picked the right show.": 'Esta etiqueta no está en ningún pedido. Revisa el número y que sea el show correcto.',
+  'More than one match': 'Más de una coincidencia', 'Could be {0}. Check the packing slip, or scan the barcode instead of typing the number.': 'Puede ser {0}. Revisa la hoja de empaque o escanea el código de barras.',
+  'tray {0}': 'bandeja {0}', 'Tray {0}': 'Bandeja {0}', 'Cancelled order': 'Pedido cancelado', 'Cancelled': 'Cancelado',
+  'This item was marked as cancelled. Set it aside.': 'Este artículo está cancelado. Apártalo.',
+  'Already scanned · goes in': 'Ya escaneado · va en', 'goes in': 'va en', 'Tray complete': 'Bandeja completa',
+  'Undo': 'Deshacer', 'Undone': 'Deshecho', 'Back to not scanned': 'Vuelve a sin escanear', 'Nothing to undo yet': 'Nada que deshacer',
+  'Over tray {0} — no tray, pack by hand': 'Pasa de la bandeja {0} — sin bandeja, empacar a mano', 'by hand': 'a mano',
+  'If this sticker says {0}, it goes in tray {1}.': 'Si la etiqueta dice {0}, va en la bandeja {1}.',
+  'Wrong label': 'Etiqueta equivocada', 'This label is for tray {0} · {1}, not tray {2}': 'Esta etiqueta es de la bandeja {0} · {1}, no de la {2}',
+  'Wrong label. Tray {0}': 'Etiqueta equivocada. Bandeja {0}', '{0} missing from this box': 'Faltan {0} en esta caja', '{0} missing': 'Faltan {0}',
+  'Label verified · box done': 'Etiqueta verificada · caja lista', 'seal it': 'ciérrala', 'Tray {0} done': 'Bandeja {0} lista',
+  'Wrong box': 'Caja equivocada', 'Belongs in tray {0}': 'Va en la bandeja {0}', 'Wrong box. Tray {0}': 'Caja equivocada. Bandeja {0}',
+  'Already packed': 'Ya empacado', 'Packed': 'Empacado', '{0} left for {1}': 'Faltan {0} de {1}', '{0} left': 'Faltan {0}',
+  'Box complete': 'Caja completa', 'Scan the postage label to finish': 'Escanea la etiqueta de envío para terminar', 'Tap Finish box': 'Toca Terminar caja',
+  'Tray {0} complete': 'Bandeja {0} completa', 'Box finished': 'Caja terminada', 'No box open': 'Ninguna caja abierta', 'Packing tray {0}': 'Empacando bandeja {0}',
+  'Finish box': 'Terminar caja', 'Mark all packed': 'Marcar todo empacado', 'Close box': 'Cerrar caja', 'Tap again to confirm': 'Toca otra vez para confirmar',
+  'Open the box first: scan its postage label or pick the tray, then scan the item.': 'Abre la caja primero: escanea su etiqueta de envío o elige la bandeja, y luego el artículo.',
+  'Offline — keep scanning. Scans are saved on this device and sent when the internet is back.': 'Sin internet — sigue escaneando. Se guardan en este teléfono y se envían cuando vuelva el internet.',
+  'Language': 'Idioma',
+  'This number is on {0} items in this show. Check the packing slip, then tap the right tray.': 'Este número está en {0} artículos de este show. Revisa la hoja de empaque y toca la bandeja correcta.',
+};
+let LANG = 'en';
+export function setLang(l) { LANG = l === 'es' ? 'es' : 'en'; try { document.documentElement.lang = LANG; } catch (e) { /* ignore */ } }
+export const lang = () => LANG;
+// T('Tray {0}', 12): the English text is the key; untranslated text falls back to English.
+export const T = (s, ...a) => { let x = (LANG === 'es' && ES[s]) || s; a.forEach((v, i) => { x = x.split('{' + i + '}').join(String(v)); }); return x; };
 export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

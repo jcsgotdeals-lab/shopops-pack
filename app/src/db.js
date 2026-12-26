@@ -23,7 +23,8 @@ import { firebaseConfig, OWNER_EMAIL } from './firebase-config.js';
 const app = initializeApp(firebaseConfig);
 const auth = initializeAuth(app, { persistence: [indexedDBLocalPersistence, browserLocalPersistence] });
 let fs = null;
-const CHUNK = 900000;
+const CHUNK = 900000;      // PDF pieces, in bytes
+const JSON_CHUNK = 600000; // show data pieces, in characters (a character can take up to 3 bytes; the limit is 1,048,576 bytes)
 
 export const uid = (prefix = '') => prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const enc = id => encodeURIComponent(String(id));
@@ -141,8 +142,8 @@ export async function savePrefs(patch) { live.prefs = { ...live.prefs, ...patch 
 const dataCache = new Map();
 function writeData(b, showId, data, oldParts = 0) {
   const json = JSON.stringify(data);
-  const parts = Math.ceil(json.length / CHUNK) || 1;
-  for (let i = 0; i < parts; i++) b.set(doc(fs, 'showData', enc(showId + '~' + i)), { showId, idx: i, json: json.slice(i * CHUNK, (i + 1) * CHUNK) });
+  const parts = Math.ceil(json.length / JSON_CHUNK) || 1;
+  for (let i = 0; i < parts; i++) b.set(doc(fs, 'showData', enc(showId + '~' + i)), { showId, idx: i, json: json.slice(i * JSON_CHUNK, (i + 1) * JSON_CHUNK) });
   for (let i = parts; i < oldParts; i++) b.delete(doc(fs, 'showData', enc(showId + '~' + i)));
   return parts;
 }
@@ -180,7 +181,7 @@ export async function deleteShow(showId) {
   deleteDoc(doc(fs, 'shows', enc(showId))).catch(fail);
   for (let i = 0; i < (s?.dataParts || 1); i++) deleteDoc(doc(fs, 'showData', enc(showId + '~' + i))).catch(fail);
   getDocs(query(collection(fs, 'events'), where('showId', '==', showId))).then(q => q.docs.forEach(d => deleteDoc(d.ref).catch(fail))).catch(fail);
-  getDocs(query(collection(fs, 'files'), where('showId', '==', showId))).then(q => q.docs.forEach(d => deleteFile(d.data().id))).catch(fail);
+  getDocs(query(collection(fs, 'files'), where('showId', '==', showId))).then(q => q.docs.forEach(d => deleteFileByMeta(d.data()))).catch(fail);
 }
 export async function showData(showId) {
   const s = live.shows.get(showId);
@@ -209,6 +210,7 @@ export function showEvents(showId) {
             if (!sub.events.has(e.i)) { sub.events.set(e.i, { ...e, dev: d.device, who: d.who, wk: d.whoKind }); changed = true; }
           }
         });
+        if (first) for (const e of outboxFor(showId)) if (!sub.events.has(e.i)) sub.events.set(e.i, e); // unsent scans from before a restart
         if (first) { first = false; res(); } else if (changed) emit('events:' + showId);
       }, e => { fail(e); if (first) { first = false; res(); } });
     });
@@ -227,10 +229,35 @@ export function addEvent(showId, e) {
   const bucket = Math.floor(ev.t / 600000);
   const sub = evSubs.get(showId);
   if (sub) sub.events.set(ev.i, { ...ev, dev: device.id, who: device.who, wk: device.whoKind });
-  setDoc(doc(fs, 'events', enc(`${showId}~${device.id}~${bucket}`)), {
-    showId, device: device.id, who: device.who, whoKind: device.whoKind, bucket, list: arrayUnion(ev),
-  }, { merge: true }).catch(fail);
+  // The scan counts on this device at once. To the team database it goes in small groups (every
+  // few seconds), which cuts database reads/writes several times over. Until a group is handed to
+  // the database it is kept in this device's storage, so closing the app loses nothing.
+  outbox.push({ showId, bucket, ev, device: device.id, who: device.who, whoKind: device.whoKind });
+  saveOutbox();
+  if (outbox.length >= 15) flushEvents(); else if (!flushTimer) flushTimer = setTimeout(flushEvents, FLUSH_MS);
   return ev;
+}
+const FLUSH_MS = 5000, OUTBOX_KEY = 'scanOutbox';
+let outbox = [], flushTimer = null;
+function saveOutbox() { try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(outbox)); } catch (e) { /* storage full: the timer still sends them */ } }
+export function flushEvents() {
+  clearTimeout(flushTimer); flushTimer = null;
+  if (!fs || !outbox.length) return;
+  const groups = new Map();
+  for (const o of outbox) { const k = `${o.showId}~${o.device}~${o.bucket}`; (groups.get(k) || groups.set(k, { ...o, list: [] }).get(k)).list.push(o.ev); }
+  outbox = []; saveOutbox();
+  for (const [k, g] of groups) {
+    setDoc(doc(fs, 'events', enc(k)), { showId: g.showId, device: g.device, who: g.who, whoKind: g.whoKind, bucket: g.bucket, list: arrayUnion(...g.list) }, { merge: true }).catch(fail);
+  }
+}
+// Scans left over from a session that was closed before they were sent
+export function resumeOutbox() {
+  try { const o = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); if (Array.isArray(o) && o.length) { outbox = o.concat(outbox); flushEvents(); } } catch (e) { /* ignore */ }
+}
+export const outboxFor = showId => outbox.filter(o => o.showId === showId).map(o => ({ ...o.ev, dev: o.device, who: o.who, wk: o.whoKind }));
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushEvents(); });
+  window.addEventListener('pagehide', flushEvents);
 }
 // Events from every show since a date (Analytics). Read on demand.
 export async function eventsSince(ms) {
@@ -276,10 +303,42 @@ function deleteFile(id) {
   getDocs(query(collection(fs, 'fileChunks'), where('fileId', '==', id))).then(s => s.docs.forEach(d => deleteDoc(d.ref).catch(fail))).catch(fail);
 }
 
+// Remove a stored PDF without downloading it first (its pieces are numbered 0..n from its size).
+function deleteFileByMeta(m) {
+  fileCache.delete(m.id);
+  const n = Math.max(1, Math.ceil((m.size || 0) / CHUNK));
+  for (let i = 0; i < n; i++) deleteDoc(doc(fs, 'fileChunks', enc(m.id + '~' + i))).catch(fail);
+  deleteDoc(doc(fs, 'files', enc(m.id))).catch(fail);
+}
+// ---------------- storage clean-up (keeps the free database from filling up) ----------------
+// Label PDFs are by far the biggest thing stored (about 85 MB a day). They are only needed to print
+// labels, which happens the day of the show. So: a show's PDFs leave the cloud `pdfDays` days after
+// import once every box is packed (or after `pdfMaxDays` no matter what); the trays, items and scan
+// history stay. Whole shows are removed after `showDays` days. Runs on the owner's device only.
+export async function cleanUp({ pdfDays = 3, pdfMaxDays = 10, showDays = 90, maxShows = 8 } = {}) {
+  const now = Date.now(), DAY = 864e5, out = { pdfs: [], shows: [] };
+  const list = shows().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  for (const s of list) {
+    if (out.pdfs.length + out.shows.length >= maxShows) break;
+    if (!s.createdAt) continue;
+    const age = (now - s.createdAt) / DAY;
+    if (showDays > 0 && age > showDays) { await deleteShow(s.id); out.shows.push(s.name); continue; }
+    if (pdfDays > 0 && !s.pdfGone && age > pdfDays) {
+      const packed = s.sum && s.sum.trays > 0 && s.sum.boxes >= s.sum.trays;
+      if (!packed && age <= pdfMaxDays) continue;
+      const snap = await getDocs(query(collection(fs, 'files'), where('showId', '==', s.id)));
+      snap.docs.forEach(d => deleteFileByMeta(d.data()));
+      updateShow(s.id, { pdfGone: now });
+      out.pdfs.push(s.name);
+    }
+  }
+  return out;
+}
+
 // ---------------- this device's own settings ----------------
 export const DEFAULTS = {
   labelWidthMm: 50, labelHeightMm: 25, voice: true, sounds: true, vibrate: true,
-  scannerMode: false, deviceName: '',
+  scannerMode: false, deviceName: '', lang: '',
 };
 export function localSettings() {
   let s = {};

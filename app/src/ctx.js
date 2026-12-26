@@ -1,7 +1,7 @@
 // Shared app state: who is signed in, the open show, and the scan box.
 import * as db from './db.js';
 import { buildState, counts, people, methods } from './state.js';
-import { $ } from './ui.js';
+import { $, T } from './ui.js';
 import { CameraScanner } from './camera.js';
 
 export const S = {
@@ -19,7 +19,9 @@ export function setShowId(id) {
   S.showId = id;
   try { localStorage.setItem('currentShow', id || ''); } catch (e) { /* ignore */ }
 }
-export const prefs = () => ({ perTray: 24, itemCount: true, hideRevenue: false, ...db.teamPrefs() });
+export const prefs = () => ({ perTray: 24, trayLimit: 220, pdfDays: 3, showDays: 90, itemCount: true, hideRevenue: false, ...db.teamPrefs() });
+// Trays past the number of physical trays (220) have no tray: those packages are packed by hand.
+export const noTray = n => { const lim = +prefs().trayLimit || 0; return lim > 0 && n > lim; };
 export const hideRev = () => prefs().hideRevenue;
 
 // Load a show's data and scans and work out the current state.
@@ -62,7 +64,7 @@ let sumTimer = null, sumLast = 0;
 function queueSummary() {
   if (!S.cur) return;
   clearTimeout(sumTimer);
-  const wait = Math.max(0, 20000 - (Date.now() - sumLast));
+  const wait = Math.max(0, 60000 - (Date.now() - sumLast)) + Math.floor(Math.random() * 8000); // about once a minute; the random part stops every device writing at the same moment
   sumTimer = setTimeout(writeSummary, wait);
 }
 export function writeSummary() {
@@ -94,7 +96,7 @@ export function scanBoxHtml(placeholder, opts = {}) {
     <span class="scan-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 8V4h4M17 4h4v4M21 16v4h-4M7 20H3v-4M7 9v6M10 9v6M13 9v6M16 9v6"/></svg></span>
     <input id="scan" class="scan-input" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" inputmode="${sm ? 'none' : 'text'}" placeholder="${placeholder}">
     ${sm ? '' : '<button class="btn cam-btn" id="cam-btn" type="button" title="Scan with the camera">Camera</button>'}
-    ${opts.undo === false ? '' : `<div class="undo-group"><button class="btn ghost" id="undo-btn" type="button">Undo</button>${opts.undoMenu ? '<button class="btn ghost" id="undo-more" type="button" aria-label="More undo options">▾</button>' : ''}</div>`}
+    ${opts.undo === false ? '' : `<div class="undo-group"><button class="btn ghost" id="undo-btn" type="button">${T('Undo')}</button>${opts.undoMenu ? '<button class="btn ghost" id="undo-more" type="button" aria-label="More undo options">▾</button>' : ''}</div>`}
   </div>
   <div id="cam-wrap" class="cam-wrap" hidden><video id="cam" playsinline muted></video><div class="cam-frame"></div><button class="btn ghost small" id="cam-stop" type="button">Stop camera</button></div>`;
 }

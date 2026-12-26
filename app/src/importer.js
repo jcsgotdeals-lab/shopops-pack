@@ -1,5 +1,5 @@
 // Reads TikTok Shop PDFs (shipping labels + packing slips) and order CSVs.
-import { stickerCode, nameKey } from './state.js';
+import { stickerCode, nameKey, nameLetters } from './state.js';
 
 let pdfjsP;
 async function pdfjs() {
@@ -61,7 +61,7 @@ export function classifyPage(text) {
 }
 
 export function findBuyer(lines) {
-  // TikTok packing slips: "Buyer ID: .tattedmama44" (the @username) — the most reliable handle
+  // TikTok packing slips: "Buyer ID: some.buyer" (the @username) — the most reliable handle
   for (const l of lines) { const m = l.match(/buyer\s*id\s*[:\-]\s*(\S+)/i); if (m) return m[1].replace(/^@/, ''); }
   const patterns = [
     /(?:buyer\s*(?:username|name|nickname)?|username|nickname)\s*[:\-]\s*(.+)/i,
@@ -96,6 +96,11 @@ export function findShipBy(text) {
   const t = new Date(y, +mo - 1, +d, h, mi).getTime();
   return isFinite(t) ? t : 0;
 }
+// TikTok prints the LIVE's title on every slip: "Show name: (1J) SQUISHIES $1 STARTS (ANG)"
+export function findShowName(lines) {
+  for (const l of lines) { const m = l.match(/^\s*show\s*name\s*[:\-]\s*(.+)/i); if (m) return m[1].trim().slice(0, 80); }
+  return '';
+}
 export function buyerKey(name) {
   return String(name || '').toLowerCase().replace(/^@/, '').replace(/[^a-z0-9]+/g, '');
 }
@@ -112,10 +117,19 @@ const ROW = /^(.+?)\s+([A-Za-z0-9._-]{1,24})(?:\s+([A-Za-z0-9._-]{1,24}))?\s+\$\
 export function findItems(text) {
   const lines = text.split('\n');
   const table = [];
+  // Long listing names wrap onto the next lines of the slip. Keep the whole name, so two
+  // listings of the same show ("...REST FREE" / "...REST SHIP FREE") can be told apart.
+  const STOP = /^(qty total|order id|buyer|product name|sku price|\(unit\)|packing slip|show name|tracking|created time|in transit|page\b)/i;
+  let last = null;
   for (const line of lines) {
-    if (HEADER.test(line) && !/\$\s?\d/.test(line)) continue;
-    const m = line.trim().match(ROW);
-    if (!m) continue;
+    const m = HEADER.test(line) && !/\$\s?\d/.test(line) ? null : line.trim().match(ROW);
+    if (!m) {
+      const extra = line.trim();
+      if (last && extra && !STOP.test(extra) && !/[:$]/.test(extra) && last.more < 3 && extra.length <= 60) {
+        last.more++; last.name = (last.name + ' ' + extra).replace(/-\s+/g, '-').replace(/\s+/g, ' ').trim(); last.title = last.name + ' #' + last.num;
+      } else last = null;
+      continue;
+    }
     let name = m[1].trim();
     const hash = name.match(/#\s?(\d{1,5})\s*$/);
     const sku = [m[2], m[3]].find(v => v && /^\d{1,5}$/.test(v));
@@ -123,8 +137,10 @@ export function findItems(text) {
     if (hash) name = name.slice(0, hash.index).trim();
     if (num == null) continue;
     const qty = +m[5] || 1;
-    table.push({ title: (name + ' #' + num).trim(), name, num, qty, price: +m[4] || 0 });
+    last = { title: (name + ' #' + num).trim(), name, num, qty, price: +m[4] || 0, more: 0 };
+    table.push(last);
   }
+  table.forEach(t => { delete t.more; });
   if (table.length) return table;
   const out = [];
   lines.forEach((line, li) => {
@@ -175,6 +191,7 @@ export async function parsePdfs(files, onProgress) {
         if (!o) { o = { orderId: oid, extraOrderIds: ids.slice(1), buyer: '', items: [], slipPages: [], labelPages: [], tracking: [], firstSeq: seq.length, fileIdx }; orders.set(oid, o); }
         o.buyer = o.buyer || findBuyer(p.lines);
         o.nickname = o.nickname || findNickname(p.lines);
+        o.showName = o.showName || findShowName(p.lines);
         if (!o.shipBy) { const sb = findShipBy(p.text); if (sb) o.shipBy = sb; }
         slipTracking.forEach(t => { if (!o.tracking.includes(t)) o.tracking.push(t); });
         for (const it of findItems(p.text)) if (!o.items.some(x => x.num === it.num && nameKey(x.name) === nameKey(it.name))) o.items.push(it);
@@ -272,7 +289,44 @@ export function ordersFromCsv(text) {
 
 // Build trays exactly like Scan2Tray's "Pack a finished show": one tray per package (each package has
 // its own shipping label). Most items first; ties keep the order the packages appear in the PDFs.
-export function planShow(orders) {
+// Compare two TikTok order IDs (long numbers kept as text): earlier order = smaller number.
+const idLess = (a, b) => (a.length !== b.length ? a.length < b.length : a < b);
+// A host sometimes starts a second listing in the same show and its numbers restart at #1, so
+// "#18" exists twice with the same sticker letters. Julian's sticker rule (Dec 9, 2026): the
+// restarted listing's stickers are written number first, then a letter: 1B, 2B... (next restart 1C).
+// The listing that sold first keeps plain numbers; later listings get B, C... on every number.
+export function markRestarts(orders, firstKey) {
+  const groups = new Map(); // sticker letters -> listing name -> {first order id, nums}
+  for (const o of orders) for (const it of o.items) {
+    if (it.num == null) continue;
+    const g = nameLetters(it.name) || 'S';
+    const byName = groups.get(g) || groups.set(g, new Map()).get(g);
+    const k = nameKey(it.name);
+    const L = byName.get(k) || byName.set(k, { name: it.name, first: String(o.orderId), nums: new Set(), count: 0 }).get(k);
+    if (idLess(String(o.orderId), L.first)) L.first = String(o.orderId);
+    L.nums.add(+it.num); L.count += Math.max(1, it.qty || 1);
+  }
+  const notes = { restarts: [], sameListingRepeats: 0 };
+  const sfxOf = new Map();
+  for (const [g, byName] of groups) {
+    // Which listing came first? The one the owner picked; else the one with the earliest order; else
+    // (packages are combined, so often a tie) the bigger one. The preview lets the owner swap them.
+    const ls = [...byName.values()].sort((a, b) => (nameKey(b.name) === firstKey) - (nameKey(a.name) === firstKey) || (a.first === b.first ? b.count - a.count : idLess(a.first, b.first) ? -1 : 1));
+    if (ls.length < 2) continue;
+    const clash = ls.slice(1).some((l, i) => [...l.nums].some(n => ls.slice(0, i + 1).some(p => p.nums.has(n))));
+    if (!clash) continue;
+    ls.forEach((l, i) => { const sfx = i ? String.fromCharCode(65 + Math.min(i, 25)) : ''; sfxOf.set(g + '|' + nameKey(l.name), sfx); notes.restarts.push({ name: l.name, sfx, count: l.count }); });
+  }
+  for (const o of orders) for (const it of o.items) { if (it.num != null) it.sfx = sfxOf.get((nameLetters(it.name) || 'S') + '|' + nameKey(it.name)) || ''; }
+  // the same number twice inside ONE listing cannot be told apart by any app: count them for a warning
+  const seen = new Map();
+  for (const o of orders) for (const it of o.items) { if (it.num == null) continue; const k = (nameLetters(it.name) || 'S') + '#' + it.num + (it.sfx || ''); seen.set(k, (seen.get(k) || 0) + Math.max(1, it.qty || 1)); }
+  notes.sameListingRepeats = [...seen.values()].filter(v => v > 1).length;
+  return notes;
+}
+
+export function planShow(orders, opts = {}) {
+  const notes = markRestarts(orders, opts.firstListing);
   const list = orders.map(o => {
     const items = [];
     for (const it of o.items) for (let q = 0; q < Math.max(1, it.qty || 1); q++) items.push({ ...it, orderId: o.orderId });
@@ -287,11 +341,12 @@ export function planShow(orders) {
     const t = { n, buyer: c.o.buyer || 'Unknown buyer', nickname: c.o.nickname || '', buyerKey: c.o.buyerKey, orderIds: [c.o.orderId], items: [], tracking: [...(c.o.tracking || [])], shipBy: c.o.shipBy || 0, part: 0 };
     c.items.forEach((x, j) => {
       const id = `${n}-${j}`;
-      items.push({ id, num: x.num, name: x.name, code: x.num != null ? stickerCode(x.name, x.num) : '', title: x.title, price: x.price || 0, tray: n, orderId: x.orderId, noNum: !!x.noNum });
+      const lab = x.num != null ? x.num + (x.sfx || '') : null; // "18" or "18B"
+      items.push({ id, num: x.sfx ? lab : x.num, name: x.name, code: x.num != null ? stickerCode(x.name, lab) : '', title: x.sfx ? `${x.name} #${lab}` : x.title, price: x.price || 0, tray: n, orderId: x.orderId, noNum: !!x.noNum });
       t.items.push(id);
     });
     trays.push(t);
   });
-  const slim = orders.map(o => ({ orderId: o.orderId, extraOrderIds: o.extraOrderIds, buyer: o.buyer, nickname: o.nickname, buyerKey: o.buyerKey, slipPages: o.slipPages, labelPages: o.labelPages, tracking: o.tracking, firstSeq: o.firstSeq, fileIdx: o.fileIdx, shipBy: o.shipBy || 0 }));
-  return { trays, items, orders: slim };
+  const slim = orders.map(o => ({ orderId: o.orderId, extraOrderIds: o.extraOrderIds, buyer: o.buyer, nickname: o.nickname, buyerKey: o.buyerKey, slipPages: o.slipPages, labelPages: o.labelPages, tracking: o.tracking, firstSeq: o.firstSeq, fileIdx: o.fileIdx, shipBy: o.shipBy || 0, showName: o.showName || '' }));
+  return { trays, items, orders: slim, notes };
 }
