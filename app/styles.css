@@ -416,3 +416,18 @@ body.is-offline .topbar { margin-top: 44px; }
 .pick-tray b { font-size: 22px; }
 
 .kb-btn { min-width: 48px; font-size: 20px; }
+
+/* v1.6 */
+.select-show { display: flex; flex-direction: column; gap: 12px; }
+.sel-card { display: flex; flex-direction: column; gap: 6px; text-align: left; width: 100%; cursor: pointer; }
+.sel-card.cur { outline: 2px solid var(--accent, #34d399); }
+.sel-name { font-size: 18px; }
+.sel-status { font-size: 12px; font-weight: 700; white-space: nowrap; }
+.sel-status.amber { color: #f59e0b; } .sel-status.green { color: #34d399; }
+.sel-nums { display: flex; gap: 22px; }
+.sel-nums span { display: flex; flex-direction: column; } .sel-nums b { font-size: 24px; color: #f59e0b; } .sel-nums i { font-style: normal; font-size: 11px; opacity: .6; }
+.feed { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.feed li { display: flex; align-items: center; gap: 10px; }
+.feed .red { color: #f87171; } .feed .green { color: #34d399; }
+.speed { display: flex; flex-direction: column; } .speed b { font-size: 32px; }
+.team-card summary { cursor: pointer; }
