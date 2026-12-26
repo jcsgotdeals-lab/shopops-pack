@@ -400,3 +400,17 @@ body.packer .owner-only { display: none !important; }
 }
 .due-card { display: flex; align-items: center; gap: 12px; }
 .due-card.late { border-color: var(--red, #d33); }
+
+/* v1.5 test copy */
+.netbar { position: fixed; top: 0; left: 0; right: 0; z-index: 9999; background: #b45309; color: #fff; text-align: center; padding: 6px 12px; font-weight: 700; font-size: 14px; line-height: 1.25; }
+.netbar[hidden] { display: none; }
+body.is-offline .topbar { margin-top: 44px; }
+.done-tag.hand { background: #b45309; color: #fff; }
+.tray-tile.hand { outline: 2px dashed #b45309; outline-offset: -2px; }
+.tt-hand { font-size: 10px; font-weight: 700; color: #b45309; text-transform: uppercase; letter-spacing: .03em; }
+.notice.bad { border-color: #dc2626; background: rgba(220, 38, 38, .12); }
+.result .twin { display: block; font-weight: 600; }
+
+.pick-row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 10px; }
+.pick-tray { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 130px; padding: 12px 14px; }
+.pick-tray b { font-size: 22px; }
