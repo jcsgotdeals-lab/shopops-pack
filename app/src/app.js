@@ -9,7 +9,7 @@ import { preShowPdf } from './labels.js';
 import { qrSvg } from './qr.js';
 import { viewDash, viewShow, noShow, showReport, phoneModal } from './views-show.js';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.5.1';
 const appUrl = () => location.origin + location.pathname;
 const OWNER_NAME = 'JULIAN';
 

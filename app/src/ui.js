@@ -25,7 +25,8 @@ const ES = {
   'Finish box': 'Terminar caja', 'Mark all packed': 'Marcar todo empacado', 'Close box': 'Cerrar caja', 'Tap again to confirm': 'Toca otra vez para confirmar',
   'Open the box first: scan its postage label or pick the tray, then scan the item.': 'Abre la caja primero: escanea su etiqueta de envío o elige la bandeja, y luego el artículo.',
   'Offline — keep scanning. Scans are saved on this device and sent when the internet is back.': 'Sin internet — sigue escaneando. Se guardan en este teléfono y se envían cuando vuelva el internet.',
-  'Language': 'Idioma',
+  'Language': 'Idioma', 'Type a number': 'Escribir un número',
+  'Scanner detected — scanner mode is now on for this phone.': 'Escáner detectado: el modo escáner está activado en este teléfono.',
   'This number is on {0} items in this show. Check the packing slip, then tap the right tray.': 'Este número está en {0} artículos de este show. Revisa la hoja de empaque y toca la bandeja correcta.',
 };
 let LANG = 'en';

@@ -1,7 +1,7 @@
 // Shared app state: who is signed in, the open show, and the scan box.
 import * as db from './db.js';
 import { buildState, counts, people, methods } from './state.js';
-import { $, T } from './ui.js';
+import { $, T, toast, isPhone } from './ui.js';
 import { CameraScanner } from './camera.js';
 
 export const S = {
@@ -95,7 +95,7 @@ export function scanBoxHtml(placeholder, opts = {}) {
   return `<div class="scanrow">
     <span class="scan-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 8V4h4M17 4h4v4M21 16v4h-4M7 20H3v-4M7 9v6M10 9v6M13 9v6M16 9v6"/></svg></span>
     <input id="scan" class="scan-input" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" inputmode="${sm ? 'none' : 'text'}" placeholder="${placeholder}">
-    ${sm ? '' : '<button class="btn cam-btn" id="cam-btn" type="button" title="Scan with the camera">Camera</button>'}
+    ${sm ? `<button class="btn ghost kb-btn" id="kb-btn" type="button" title="${T('Type a number')}">⌨</button>` : '<button class="btn cam-btn" id="cam-btn" type="button" title="Scan with the camera">Camera</button>'}
     ${opts.undo === false ? '' : `<div class="undo-group"><button class="btn ghost" id="undo-btn" type="button">${T('Undo')}</button>${opts.undoMenu ? '<button class="btn ghost" id="undo-more" type="button" aria-label="More undo options">▾</button>' : ''}</div>`}
   </div>
   <div id="cam-wrap" class="cam-wrap" hidden><video id="cam" playsinline muted></video><div class="cam-frame"></div><button class="btn ghost small" id="cam-stop" type="button">Stop camera</button></div>`;
@@ -104,16 +104,41 @@ export function bindScan(handler) {
   S.scanHandler = handler;
   const inp = $('#scan');
   if (!inp) return;
-  let times = [];
+  // Scanner phones (Farset, Chainway, Zebra...) "type" the barcode very fast. The packer should never have
+  // to tap the box or a keyboard key: every trigger press must land here and submit by itself, with or
+  // without an Enter at the end, and the box must be ready again for the next scan straight away.
+  let times = [], ins = [], lastLen = 0, burst = false, idle = null, typing = false;
+  const isFast = () => burst || (times.length >= 4 && (times[times.length - 1] - times[0]) / (times.length - 1) < 45) || (ins.length >= 4 && (ins[ins.length - 1] - ins[0]) / (ins.length - 1) < 45);
+  const submit = () => {
+    clearTimeout(idle); idle = null;
+    const v = inp.value.replace(/[\r\n\t]+/g, '').trim(); inp.value = '';
+    const fast = isFast();
+    times = []; ins = []; lastLen = 0; burst = false;
+    if (!v) return;
+    if (typing) { typing = false; if (S.settings.scannerMode) inp.setAttribute('inputmode', 'none'); }
+    if (fast && !S.settings.scannerMode && isPhone()) { // a scanner phone that was never set up: switch scanner mode on by itself
+      S.settings.scannerMode = true; db.saveLocalSettings(S.settings);
+      inp.setAttribute('inputmode', 'none'); const cbtn = $('#cam-btn'); if (cbtn) cbtn.hidden = true;
+      toast(T('Scanner detected — scanner mode is now on for this phone.'), 'ok'); keepAwake();
+    }
+    handler(v, fast || S.settings.scannerMode ? 'scanner' : 'typed');
+    if (S.settings.scannerMode && document.activeElement !== inp) inp.focus({ preventScroll: true });
+  };
   inp.addEventListener('keydown', e => {
-    if (e.key === 'Enter' || e.key === 'Tab') {
-      e.preventDefault();
-      const v = inp.value.trim(); inp.value = '';
-      const fast = times.length >= 4 && (times[times.length - 1] - times[0]) / (times.length - 1) < 45;
-      times = [];
-      if (v) handler(v, fast || S.settings.scannerMode ? 'scanner' : 'typed');
-    } else if (e.key.length === 1) times.push(performance.now());
+    if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); submit(); }
+    else if (e.key.length === 1) times.push(performance.now());
   });
+  // Some scanners send no Enter, or paste the whole code at once: submit when the burst stops.
+  inp.addEventListener('input', () => {
+    const jump = inp.value.length - lastLen; lastLen = inp.value.length;
+    ins.push(performance.now()); if (jump >= 4) burst = true;
+    clearTimeout(idle);
+    if (typing) return; // someone is typing by hand: wait for Enter
+    if (S.settings.scannerMode || isFast()) idle = setTimeout(submit, S.settings.scannerMode ? 220 : 150);
+  });
+  const kb = $('#kb-btn'); // scanner mode hides the keyboard; this brings it up for one hand-typed number (e.g. 18B)
+  if (kb) kb.onclick = () => { typing = true; clearTimeout(idle); inp.setAttribute('inputmode', 'text'); inp.blur(); inp.focus(); };
+  if (S.settings.scannerMode) keepAwake();
   const cb = $('#cam-btn');
   if (cb) cb.onclick = () => (S.camera ? stopCamera() : startCamera(code => handler(code, 'camera')));
   const cs = $('#cam-stop'); if (cs) cs.onclick = stopCamera;
@@ -166,4 +191,8 @@ setInterval(() => {
   if (!inp || document.querySelector('.modal-back')) return;
   if (a && a !== inp && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
   if (a !== inp) inp.focus({ preventScroll: true });
-}, 700);
+}, 300);
+// Keep the screen on while a scanner phone is on a scan screen
+let wake = null;
+async function keepAwake() { try { if ('wakeLock' in navigator && !wake) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch (e) { /* not available */ } }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.settings.scannerMode && S.scanHandler) keepAwake(); });
