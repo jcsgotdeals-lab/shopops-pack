@@ -414,3 +414,5 @@ body.is-offline .topbar { margin-top: 44px; }
 .pick-row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 10px; }
 .pick-tray { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 130px; padding: 12px 14px; }
 .pick-tray b { font-size: 22px; }
+
+.kb-btn { min-width: 48px; font-size: 20px; }
